@@ -6,8 +6,9 @@ the main pipeline needs to be re-run.
 
 ## How to run
 
-Put all four `.py` files in one folder (for example
-`C:\Users\User\Desktop\수질에너지\fixes\`) and run them in this order:
+Each script is self-contained. Either paste each one into its own Jupyter
+cell, or save it as a `.py` file and run it from a terminal. Run them in this
+order:
 
 ```
 python step3_calibration_fix_v2.py
