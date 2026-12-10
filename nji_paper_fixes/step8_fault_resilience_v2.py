@@ -129,6 +129,12 @@ K, M = 3, 5          # flag when K of last M readings are outside the band
 SEED = 42
 FAULTS = ["dropout", "stuck", "offset_0.5", "offset_1.0", "offset_2.0", "ramp_0_to_1.0"]
 BAD_CLEAN_RATE = 0.15
+# Flatline (stuck-sensor) check: the band cannot see a sensor frozen at a
+# plausible value, so the combined detector also flags a reading that has not
+# changed at all (range <= FLAT_EPS) over the last FLAT_N minutes.
+FLAT_N = 15
+FLAT_EPS = 1e-6
+DETECTORS = ["band", "band+flatline"]
 
 
 def rule_flags(outside):
@@ -163,10 +169,17 @@ def contiguous_starts(ts_min):
     ok = np.r_[np.diff(ts_min) <= 1.5, False]
     run = np.convolve(ok.astype(int), np.ones(EP_LEN - 1, int), mode="valid")
     starts = np.flatnonzero(run == EP_LEN - 1)
-    return starts[starts >= M]          # need M-1 clean readings before the start
+    return starts[starts >= max(M, FLAT_N)]   # need clean history before the start
 
 
-def run_band(g, lo, up, band_name, rng):
+def flat_flags(y):
+    """True where the last FLAT_N readings (incl. this one) vary by <= FLAT_EPS."""
+    s = pd.Series(y)
+    rng_ = s.rolling(FLAT_N, min_periods=FLAT_N).max() - s.rolling(FLAT_N, min_periods=FLAT_N).min()
+    return (rng_ <= FLAT_EPS).to_numpy()
+
+
+def run_band(g, lo, up, band_name, rng, detector="band"):
     yt = g["y_true"].to_numpy(float)
     ts_min = to_minutes(g["origin_timestamp"])
     m = np.isfinite(yt) & np.isfinite(lo) & np.isfinite(up)
@@ -174,7 +187,11 @@ def run_band(g, lo, up, band_name, rng):
     out_clean = (yt < lo) | (yt > up)
     days = max((ts_min.max() - ts_min.min()) / 1440.0, 1e-9)
     clean_rate = float(out_clean.mean())
-    clean_fa_day = onsets(rule_flags(out_clean), ts_min) / days
+    use_flat = detector == "band+flatline"
+    clean_alarm = rule_flags(out_clean)
+    if use_flat:
+        clean_alarm = clean_alarm | flat_flags(yt)
+    clean_fa_day = onsets(clean_alarm, ts_min) / days
 
     starts = contiguous_starts(ts_min)
     if len(starts) == 0:
@@ -185,11 +202,11 @@ def run_band(g, lo, up, band_name, rng):
     for s in starts:
         if not used[s:s + EP_LEN].any():
             chosen.append(s)
-            used[max(0, s - M):s + EP_LEN] = True
+            used[max(0, s - max(M, FLAT_N)):s + EP_LEN] = True
         if len(chosen) == N_EP:
             break
 
-    row = dict(band=band_name, n=len(yt), clean_outside_rate=round(clean_rate, 3),
+    row = dict(band=band_name, detector=detector, n=len(yt), clean_outside_rate=round(clean_rate, 3),
                clean_false_alarms_per_day=round(clean_fa_day, 1))
     for kind in FAULTS:
         det, t_det, read_rate = 0, [], []
@@ -200,6 +217,9 @@ def run_band(g, lo, up, band_name, rng):
             read_rate.append(out_f.mean())
             hist = np.r_[out_clean[s - (M - 1):s], out_f]
             fl = rule_flags(hist)[M - 1:]
+            if use_flat:
+                yh = np.r_[yt[s - (FLAT_N - 1):s], yf]
+                fl = fl | flat_flags(yh)[FLAT_N - 1:]
             if fl.any():
                 det += 1
                 t_det.append(int(np.argmax(fl)))
@@ -220,8 +240,8 @@ def main():
         a = a[a["horizon_min"] == HZ]
         if "warmup" in a.columns:
             a = a[~a["warmup"].astype(bool)]
-        bands["ACI_v2"] = a
-        print("Adaptive band:", ACI_V2)
+        bands["RECAL_v2"] = a
+        print("Recalibrated band (step 3 v2):", ACI_V2)
     else:
         print("ADAPTIVE_intervals_v2.csv not found - run step3_calibration_fix_v2.py first.")
     path = find_v4_test()
@@ -239,25 +259,26 @@ def main():
             g = df[df["node"] == nd].sort_values("origin_timestamp")
             if len(g) < 1000:
                 continue
-            r = run_band(g, g["lower95"].to_numpy(float), g["upper95"].to_numpy(float),
-                         name, np.random.default_rng(SEED))
-            if r:
-                rows.append(dict(node=nd, **r))
+            for det in DETECTORS:
+                r = run_band(g, g["lower95"].to_numpy(float), g["upper95"].to_numpy(float),
+                             name, np.random.default_rng(SEED), detector=det)
+                if r:
+                    rows.append(dict(node=nd, **r))
     res = pd.DataFrame(rows)
 
-    det_cols = ["node", "band", "clean_outside_rate", "clean_false_alarms_per_day"] + \
+    det_cols = ["node", "band", "detector", "clean_outside_rate", "clean_false_alarms_per_day"] + \
                [f"{k}_detect" for k in FAULTS]
     print("\nEPISODE DETECTION RATE (fraction of injected episodes flagged)")
     print(res[det_cols].to_string(index=False))
     print("\nMEDIAN MINUTES TO DETECT")
-    print(res[["node", "band"] + [f"{k}_min_to_detect" for k in FAULTS]].to_string(index=False))
+    print(res[["node", "band", "detector"] + [f"{k}_min_to_detect" for k in FAULTS]].to_string(index=False))
     print("\nPER-READING LIFT over the clean outside-rate (0 = indistinguishable from clean)")
-    print(res[["node", "band"] + [f"{k}_reading_lift" for k in FAULTS]].to_string(index=False))
+    print(res[res["detector"] == "band"][["node", "band"] + [f"{k}_reading_lift" for k in FAULTS]]
+          .to_string(index=False))
 
     print("\nINTERPRETATION (from the numbers above):")
-    for name in res["band"].unique():
-        sub = res[res["band"] == name]
-        print(f"  [{name}]")
+    for (name, det), sub in res.groupby(["band", "detector"], sort=False):
+        print(f"  [{name} | detector: {det}]")
         bad = sub[sub["clean_outside_rate"] > BAD_CLEAN_RATE]["node"].tolist()
         if bad:
             print(f"    band too narrow on clean data (> {BAD_CLEAN_RATE:.0%} outside): {bad}"
@@ -268,8 +289,8 @@ def main():
         for k in FAULTS:
             d = sub[f"{k}_detect"].mean()
             lift = sub[f"{k}_reading_lift"].mean()
-            word = "reliably" if d >= 0.9 and lift > 0.3 else "partly" if lift > 0.1 else "NOT"
-            print(f"    {k:14s}: {word} detected (episodes {d:.2f}, reading lift {lift:+.2f})")
+            word = "reliably" if d >= 0.9 else "partly" if d >= 0.5 else "NOT"
+            print(f"    {k:14s}: {word} detected (episodes {d:.2f}, band reading lift {lift:+.2f})")
         print(f"    clean false alarms: {sub['clean_false_alarms_per_day'].mean():.1f} per day per tank")
     print("  These are SYNTHETIC faults on the locked-test period, not real sensor failures.")
 

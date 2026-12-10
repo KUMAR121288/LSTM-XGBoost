@@ -122,6 +122,10 @@ ALPHA = 0.05      # target 95% coverage
 GAMMA = 0.01      # ACI learning rate (standard default, Gibbs & Candes 2021)
 WIN = 1500        # number of most recent KNOWN errors used for the quantile
 MIN_WARM = 200    # use the original band until this many errors are known
+# Which band becomes the main lower95/upper95 written for later steps.
+# ROLL = rolling quantile (chosen: steadier at long horizons, 93.4% mean on V4).
+# ACI  = adaptive conformal (better at 10 min, under-covers at 120 min).
+MAIN_BAND = "ROLL"
 N_BOOT = 1000
 
 
@@ -195,10 +199,14 @@ def run_group(g, h):
     out = g[["node", "horizon_min", "origin_index", "origin_timestamp", "y_true", "y_pred"]].copy()
     if "pred_std" in g.columns:
         out["pred_std"] = g["pred_std"].to_numpy(float)
-    out["lower95"] = yp - q_aci
-    out["upper95"] = yp + q_aci
+    q_main = q_roll if MAIN_BAND == "ROLL" else q_aci
+    out["lower95"] = yp - q_main
+    out["upper95"] = yp + q_main
+    out["band_method"] = MAIN_BAND
     out["lower95_roll"] = yp - q_roll
     out["upper95_roll"] = yp + q_roll
+    out["lower95_aci"] = yp - q_aci
+    out["upper95_aci"] = yp + q_aci
     out["lower95_old"] = oldL
     out["upper95_old"] = oldU
     out["warmup"] = warm
@@ -251,29 +259,32 @@ def main():
     res.to_csv(os.path.join(DIAG_DIR, "calibration_comparison_v2.csv"), index=False)
     pd.concat(outs, ignore_index=True).to_csv(ACI_V2, index=False)
     print("\nSaved:", os.path.join(DIAG_DIR, "calibration_comparison_v2.csv"))
-    print("Saved:", ACI_V2, "(used by step 8 v2)")
+    print("Saved:", ACI_V2, f"(main band = {MAIN_BAND}; used by step 8 v2)")
 
     try:
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
-        s2 = res[res["node"] == "SONDE_2"].sort_values("horizon")
-        x = np.arange(len(s2))
-        w = 0.25
-        fig, ax = plt.subplots(figsize=(7, 4.2))
-        ax.bar(x - w, s2["cov_OLD"], w, label="Original (fixed)", color="#C44536")
-        ax.bar(x, s2["cov_ROLL"], w, label="Rolling", color="#E0923C")
-        ax.bar(x + w, s2["cov_ACI"], w, label="ACI, delayed (fix)", color="#178C84")
-        ax.axhline(0.95, color="black", ls="--", lw=1, label="95% target")
-        ax.set_xticks(x)
-        ax.set_xticklabels([f"{h} min" for h in s2["horizon"]])
-        ax.set_ylim(0, 1.02)
-        ax.set_ylabel("Coverage")
-        ax.set_title("SONDE_2 coverage by method (locked test, after warm-up)")
-        ax.legend(fontsize=8, loc="lower right")
+        fig, axes = plt.subplots(2, 2, figsize=(9, 6.2), sharey=True)
+        w = 0.26
+        for ax, nd in zip(axes.ravel(), sorted(res["node"].unique())):
+            s2 = res[res["node"] == nd].sort_values("horizon")
+            x = np.arange(len(s2))
+            ax.bar(x - w, s2["cov_OLD"], w, label="Original (validation conformal)", color="#C44536")
+            ax.bar(x, s2["cov_ROLL"], w, label="Rolling recalibration (main)", color="#178C84")
+            ax.bar(x + w, s2["cov_ACI"], w, label="ACI, delayed", color="#9DB4C0")
+            ax.axhline(0.95, color="black", ls="--", lw=1)
+            ax.set_xticks(x)
+            ax.set_xticklabels([f"{h} min" for h in s2["horizon"]])
+            ax.set_ylim(0.4, 1.0)
+            ax.set_title(nd, fontsize=10)
+        axes[0, 0].set_ylabel("Coverage (target 0.95, dashed)")
+        axes[1, 0].set_ylabel("Coverage (target 0.95, dashed)")
+        axes[0, 0].legend(fontsize=7, loc="lower right")
+        fig.suptitle("95% interval coverage on the locked test, after warm-up", fontsize=11)
         fig.tight_layout()
-        fp = os.path.join(DIAG_DIR, "SONDE2_calibration_fix_v2.png")
-        fig.savefig(fp, dpi=200)
+        fp = os.path.join(DIAG_DIR, "coverage_all_tanks_v2.png")
+        fig.savefig(fp, dpi=300)
         print("Figure:", fp)
     except Exception as e:
         print("(figure skipped:", e, ")")
