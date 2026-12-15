@@ -116,3 +116,18 @@ Yes, in the places listed in Section 2: A1, A2, A4/A5 and B1 are of the same typ
    - check the deep-model error by test month (B7), use 3 seeds, and point Stage 5 at `FINAL_RESULTS_V4\tables`;
    - for early warning, choose a split whose validation and test periods contain real low-DO episodes (e.g. blocked folds over the summer 2025 events), or present early warning as future work.
 5. **Disclose B1 in the paper.** The cleanest fix is a new hold-out period after 2026-07-20 that no model or setting has seen.
+
+## 5. Corrections applied in `NJI_FINAL_corrected.ipynb` (15 Dec 2026)
+
+| Finding | Stage | What changed |
+|---|---|---|
+| A1 | 1 (classical models) | `planned_action_*` now holds the actuator state at time t, not the mean over t+1..t+h. The deep models already used the state at t (forward-filled), so they are unchanged. |
+| A3 | 1 (Section 3) | low-DO reference percentile computed only from rows before the first test origin |
+| A5, A6 | 1 (Section 2) | new `softsensor_comparison_vs_date.csv` (sensors vs date-only R², LODO and blocked); risk cut-off computed inside each training fold; risk table gains `AUC_blocked`, `AUC_date_only` and a verdict |
+| B9 | 1 (treatment test) | ANCOVA standard errors clustered by sampling day instead of HC3 per sample |
+| B12 | 5 | reads `FINAL_RESULTS_V4\tables\09_deep_model_comparison.csv` first |
+| A2, B8 | 6 | threshold and bands from validation; duplicate B1 removed; onset-only scores; prints the number of test minutes below 5 mg/L |
+| A5 | 11 (Fig. 4) | each bar for the sensors is drawn next to the date-only baseline |
+| — | 12 (new) | the audit checks run at the end of every full run |
+
+Not changed, pending decisions: the 16-column input set, three seeds, the Graph-Mamba name, and a new split with low-DO events in validation and test. Stages 8–10 are unchanged and still need to be run once.
