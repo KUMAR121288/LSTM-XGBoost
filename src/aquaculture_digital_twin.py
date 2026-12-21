@@ -29,6 +29,15 @@ CORRECTIONS APPLIED IN THIS VERSION
    returns (metrics_df, predictions_df) in absolute DO space.
 2. The final report now records the ACTUAL selected Mamba backend instead of a
    hardcoded "OFFICIAL_MAMBA" string.
+3. Future actuator look-ahead. Earlier versions conditioned every non-persistence
+   model (Linear/XGBoost/RF-Physics "planned_action_*" features and every deep
+   variant's action encoder) on the mean of the ACTUAL logged actuator states
+   over t+1..t+h. That information does not exist at forecast time, and under
+   DO-feedback control it encodes the future DO trajectory, so locked-test
+   metrics and skill-vs-persistence were optimistic. The behaviour is now set by
+   ACTION_INPUT_MODE; the default "HOLD_CURRENT" uses only information available
+   at the forecast origin. "FUTURE_REALIZED" reproduces the old behaviour and
+   must be reported only as a labelled oracle upper bound.
 """
 
 
@@ -533,7 +542,22 @@ LAB_DIR = Path(r"C:\Users\User\Desktop\수질에너지")
 
 PHYSICAL_ADJ_FILE = BASE_DIR / "physical_adjacency.csv"
 
-OUTPUT_DIR = BASE_DIR / "FINAL_DT_GRAPH_MAMBA_WINDOWS_OUTPUT"
+# How actuator (.RUN) states enter the forecast as conditioning inputs.
+#   "HOLD_CURRENT"    : the actuator state at origin t, held constant over the
+#                       horizon. Available at forecast time, and consistent with
+#                       how the MPC scores constant candidate actions.
+#   "NONE"            : no action conditioning at all. Past actuator states in
+#                       the look-back window are still ordinary inputs.
+#   "FUTURE_REALIZED" : mean of the ACTUAL logged actuator states over t+1..t+h.
+#                       NOT available at forecast time; under feedback control it
+#                       leaks the future DO trajectory. Oracle upper bound only.
+# Run the pipeline once per mode; each mode writes to its own output folder.
+ACTION_INPUT_MODE = "HOLD_CURRENT"
+_VALID_ACTION_INPUT_MODES = ("HOLD_CURRENT", "NONE", "FUTURE_REALIZED")
+if ACTION_INPUT_MODE not in _VALID_ACTION_INPUT_MODES:
+    raise ValueError(f"ACTION_INPUT_MODE must be one of {_VALID_ACTION_INPUT_MODES}")
+
+OUTPUT_DIR = BASE_DIR / f"FINAL_DT_GRAPH_MAMBA_WINDOWS_OUTPUT_{ACTION_INPUT_MODE}"
 
 DO_TARGETS = {
     "SONDE_1": "PLCA.Instrument.Water_Quality_1.DISSOLVED_OXYGEN",
@@ -1552,8 +1576,11 @@ def future_action_summaries(
     action_cols,
 ):
     """
-    Historical training conditioning: for each origin t and each horizon h,
-    calculate the mean action state over t+1 ... t+h.
+    Action conditioning for each origin t and horizon h, per ACTION_INPUT_MODE:
+      HOLD_CURRENT    -> action state at t, repeated for every horizon.
+      NONE            -> zeros with a zero mask (no conditioning).
+      FUTURE_REALIZED -> mean of the logged action state over t+1 ... t+h
+                         (oracle: not available at forecast time).
     """
     n = len(context_raw)
     H = len(HORIZONS)
@@ -1566,6 +1593,18 @@ def future_action_summaries(
     idx = [context_cols.index(c) for c in action_cols]
     a = context_raw[:, idx].astype(np.float64)
     valid = np.isfinite(a)
+
+    if ACTION_INPUT_MODE == "NONE":
+        out = np.zeros((n, H, a.shape[1]), dtype=np.float32)
+        return out, np.zeros_like(out), action_cols
+
+    if ACTION_INPUT_MODE == "HOLD_CURRENT":
+        cur = np.where(valid, a, 0.0).astype(np.float32)
+        out = np.repeat(cur[:, None, :], H, axis=1)
+        out_mask = np.repeat(valid.astype(np.float32)[:, None, :], H, axis=1)
+        return out, out_mask, action_cols
+
+    # FUTURE_REALIZED (oracle)
 
     filled = np.where(valid, a, 0.0)
 
@@ -1673,6 +1712,15 @@ def _future_mean_action(series: pd.Series, horizon: int) -> pd.Series:
     return pd.Series(out, index=series.index)
 
 
+def _action_conditioning_feature(series: pd.Series, horizon: int) -> pd.Series:
+    """Classical-model counterpart of future_action_summaries()."""
+    if ACTION_INPUT_MODE == "FUTURE_REALIZED":
+        return _future_mean_action(series, horizon)
+    if ACTION_INPUT_MODE == "HOLD_CURRENT":
+        return pd.to_numeric(series, errors="coerce")
+    raise RuntimeError("No action conditioning features are built when ACTION_INPUT_MODE == 'NONE'.")
+
+
 def build_research_delta_table(df, do_health, node, target, horizon, global_phys, planned_action_cols=None):
     f = pd.DataFrame({
         "timestamp": df["timestamp"],
@@ -1709,7 +1757,7 @@ def build_research_delta_table(df, do_health, node, target, horizon, global_phys
 
     planned_action_cols = planned_action_cols or []
     for j, c in enumerate(planned_action_cols):
-        f[f"planned_action_{j}"] = _future_mean_action(df[c], horizon)
+        f[f"planned_action_{j}"] = _action_conditioning_feature(df[c], horizon)
 
     same_future = df["segment_id"].shift(-horizon).eq(df["segment_id"])
     y = numeric_series(df[target]).shift(-horizon).where(same_future)
@@ -1880,6 +1928,9 @@ def run_classical_models(df, do_health, val_start, test_start):
             action_rank.append((c, int(((s.dropna() > 0.5).astype(int).diff().abs() == 1).sum())))
     action_rank.sort(key=lambda z: z[1], reverse=True)
     planned_action_cols = [c for c, sw in action_rank[:MAX_OPTIMIZABLE_ACTIONS] if sw > 0]
+    if ACTION_INPUT_MODE == "NONE":
+        planned_action_cols = []
+    log(f"  Action input mode     : {ACTION_INPUT_MODE} ({len(planned_action_cols)} action features)")
 
     base_features = [
         "do_t0", "lag1", "lag2", "lag5", "lag10", "lag15", "lag30", "lag60",
@@ -3318,6 +3369,11 @@ def _training_do_reference(state):
 
 def run_risk_aware_mpc(full_model, state, df, calibration):
     log("\n[8/11] Risk-aware MPC what-if optimization (NO ENERGY TERM)...")
+    if ACTION_INPUT_MODE == "NONE":
+        log("  Skipped: the model was trained without action conditioning, so it cannot score candidate actions.")
+        pd.DataFrame([{"status": "SKIPPED_ACTION_INPUT_MODE_NONE"}]).to_csv(
+            OUTPUT_DIR / "tables" / "13_optimizer_summary.csv", index=False, encoding="utf-8-sig")
+        return pd.DataFrame(), pd.DataFrame()
     action_cols = state["action_cols"]
     opt_actions, rank = select_optimizable_actions(df, action_cols)
     if not opt_actions:
@@ -3518,7 +3574,8 @@ def write_final_research_report(df, train_idx, val_idx, test_idx, classical, lab
         f.write("71-day complete-case filter: NOT USED\n")
         f.write(f"Train/Val/Test eligible windows: {len(train_idx):,} / {len(val_idx):,} / {len(test_idx):,}\n")
         f.write("Energy data used: NO\n")
-        f.write("Energy-saving/kWh claim: NO\n\n")
+        f.write("Energy-saving/kWh claim: NO\n")
+        f.write(f"Action input mode: {ACTION_INPUT_MODE}\n\n")
 
         f.write("SCIENTIFIC MODEL PROGRESSION\n")
         f.write("Persistence -> Linear-Delta -> XGBoost-Delta -> RF-PhysicsResidual -> MambaOnly -> GraphMamba -> PG-GraphMamba -> PG-GMamba-DT\n")
@@ -3551,6 +3608,12 @@ def write_final_research_report(df, train_idx, val_idx, test_idx, classical, lab
         f.write("5. Historical actuator actions are observational; what-if results are offline/shadow-mode, not causal field validation.\n")
         f.write("6. If APPROVED_DO_SAFETY_THRESHOLD is None, optimizer outputs are REFERENCE_ONLY and must not be described as safe autonomous control.\n")
         f.write("7. No energy data are used, so optimization minimizes operational burden/runtime proxy, switching, DO risk, and uncertainty — not energy consumption.\n")
+        if ACTION_INPUT_MODE == "FUTURE_REALIZED":
+            f.write("8. ORACLE RUN: models were given the ACTUAL logged actuator states over t+1..t+h. These are not known at forecast time, so the metrics above are an upper bound, not operational forecast accuracy.\n")
+        elif ACTION_INPUT_MODE == "HOLD_CURRENT":
+            f.write("8. Action conditioning uses only the actuator state at the forecast origin, held over the horizon; no future actuator information is used.\n")
+        else:
+            f.write("8. No action conditioning was used; MPC was skipped.\n")
     return report
 
 
@@ -3611,6 +3674,7 @@ def main():
         "LAB_DIR": str(LAB_DIR),
         "date_scope": "2025-03 to 2026-07 (actual loaded dates reported separately)",
         "energy_data_used": False,
+        "action_input_mode": ACTION_INPUT_MODE,
         "horizons_min": HORIZONS,
         "lookback_min": LOOKBACK,
         "classical_grids": {
