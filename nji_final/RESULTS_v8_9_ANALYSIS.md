@@ -1,5 +1,8 @@
 # v8.9 results: final numbers for the paper
 
+> **Updated by v9.0:** the hybrid claims below are too strong. A3 adds nothing measurable to the hybrid, and the
+> Diebold–Mariano test finds no significant gain over persistence. Use `RESULTS_v9_0_ANALYSIS.md` for paper text.
+
 Source: `PAPER_SUMMARY_v8_9.txt` (short v8.9 run: Step 0 → Stage 5b → Stage 5c → Stage 7b → Stage 13).
 Sections 1–3b, 4, 5a–5c and 6–8b are identical to v8.7; see `RESULTS_v8_7_ANALYSIS.md` for them.
 This file covers what is new: the hybrid twin, the corrected alarm numbers, classical-model CIs,
