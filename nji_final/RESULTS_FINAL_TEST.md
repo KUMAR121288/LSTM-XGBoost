@@ -38,7 +38,7 @@ Positive = the first method has the lower loss.
 Simple DT with the band that widens with recent DO movement: coverage 0.940–0.950 in the 16 cells, mean 0.947. The planned
 range was 0.93–0.97, so the coverage is kept. During fast DO changes it covers only 35–49 % (mean per horizon).
 Its interval score is better than persistence with a constant width in 12 of 16 cells by bootstrap and 3 of 16 after Holm.
-This band was tested around the Simple DT forecast. It was not tested around persistence.
+The planned test used this band around the Simple DT forecast. For the band around persistence see the exploratory check below.
 
 ## Low DO
 No sonde fell below 5 mg/L for 10 minutes. By the plan, the low-DO alarm is **not tested** on the new data. The 41 of 41
@@ -55,8 +55,43 @@ small in S2, S3 and S4 (2–14 per horizon).
   A single programming error is an unlikely explanation.
 - The new period differs from the old one. Persistence error is 38 % lower (calmer DO). The share of minutes below the old
   10th percentile of DO is 19, 23, 8 and 32 % in S1–S4, where about 10 % would be expected.
-- The likely cause is this change of conditions together with offsets learned by the models. It is not confirmed yet: the bias
-  per day and the shift of temperature, pH and salinity still have to be looked at. That check is exploratory.
+- The cause was looked at afterwards, see the next section.
+
+## Exploratory check after the test (`AFTER_TEST_CHECK.ipynb`)
+Written after the result was seen. It explains the result and does not change the planned answers.
+
+**Why A3 failed.** A3 was close to persistence in August and September 2026 (−1 to −7 %). Its error grew in October
+(−77 to −288 %), was largest in November (−185 to −504 %) and stayed high in December (−75 to −198 %).
+- A3 forecasts were too low in all four sondes: on average 0.06–0.11 mg/L at 60 min and 0.11–0.20 mg/L at 120 min. On
+  validation this offset was at most 0.015 mg/L.
+- At 60 min, 62–88 % of the squared error of A3 is a constant offset inside each day. Without that offset its RMSE equals
+  persistence. This is a diagnosis that uses the real DO of the same day, not a possible forecast.
+- The correlation between the DO change forecast by A3 and the real change is −0.01 to 0.04. A3 carried almost no
+  information about DO changes in this period.
+
+**Why the linear model failed.** It has no offset. It forecasts changes of a realistic size in S1 and S3, but they hardly
+agree with the real changes (correlation −0.10 to 0.13). In S2 and S4 the correlation is 0.17–0.28.
+
+**Inputs that moved.** DO stayed inside the training range (0–3 % of minutes outside the 1–99 % range). Others did not:
+salinity in S1 and S4 (36 and 31 % outside), temperature in S2 and S4 (33 %), pH in S1 (19 %). The pH of S1 and S3 varied
+much more than in training (std 0.84 and 1.14 against 0.23 and 0.37), so a sensor problem is possible. pH in S1 and S3
+cannot explain the errors in S2 and S4, because each tank is forecast from its own sensors only. Which input caused the
+offset is not known yet (`LAST_CHECK.ipynb`).
+
+**False low-DO alarms.** The 15-min trend rule gave 0, 5, 15 and 32 false alarms at 10, 30, 60 and 120 min in 412
+sonde-days. At 60 min this is 0.036 per sonde and day, 10 of the 15 in S1. The lowest DO was 5.21 mg/L (S1). A period
+without dips says nothing about how many dips the alarm catches.
+
+**The band around persistence.** Same band rule, centred on the current DO instead of the Simple DT forecast:
+
+| Interval score (lower is better) | 10 min | 30 min | 60 min | 120 min | Mean coverage |
+|---|---|---|---|---|---|
+| Persistence + recent movement | **0.0994** | **0.1979** | **0.3178** | **0.5270** | 0.943–0.949 |
+| Simple DT + recent movement | 0.1026 | 0.2082 | 0.3318 | 0.5409 | 0.944–0.949 |
+| Persistence + constant width | 0.1129 | 0.2452 | 0.3974 | 0.6384 | 0.941–0.948 |
+
+By day bootstrap the first band beats the second in 9 of 16 cells (6 unclear, 1 worse) and the third in 16 of 16. This
+comparison was not in the plan and has no correction for multiple tests.
 
 ## What the paper can say
 1. On independent later data no trained model proved better than persistence for DO 10–120 min ahead.
