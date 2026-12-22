@@ -65,3 +65,6 @@ main result. Everything below is exploratory and is labelled so in the paper.
   10 epochs without a better validation loss. A3 with its three hyperparameter settings, chosen by validation loss only; A0–A2
   with their selected setting; the chosen A3 once more on training + validation data. All runs are reported.
 - A run that beats persistence there is a hint for a future test on data after 14 December 2026, not a finding.
+- `FINAL_BEST_DT.ipynb`: the simplest twin that the results support (persistence, the band that widens with recent DO movement,
+  the low-DO alarm of this plan, a sensor check), without training. The combination was chosen after the new data had been seen.
+  The alarm rule is unchanged. Its band numbers replace those of `AFTER_TEST_CHECK.ipynb` in the paper (audit, M13).

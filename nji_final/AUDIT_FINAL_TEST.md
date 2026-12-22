@@ -58,6 +58,7 @@ models no information. Table 07 has nothing to do with the DO forecasts.
 | M10 | **No DO below 5 mg/L in the new data.** | The alarm is not tested on new data. | Report the 2025 result with this limit. |
 | M11 | **One farm, four tanks.** | No proof for other farms. | Limitation. |
 | M12 | **pH of S1 and S3 varies much more than in training.** | Possible sensor fault. | Ask the farm; see `LAST_CHECK.ipynb`. |
+| M13 | **The band learned only from forecasts whose next 120 minutes were complete** (the last 2 hours before each gap were left out). | No future DO value is used, but a live system cannot know that a gap is coming. | Corrected in `FINAL_BEST_DT.ipynb`: the band learns from every error already known, and coverage is also given for all valid minutes. |
 
 M1 and M5 concern the deep models only. They do not touch the comparison of the simple model with persistence or the band
 without A3.
