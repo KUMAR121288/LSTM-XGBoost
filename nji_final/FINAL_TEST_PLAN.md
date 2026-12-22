@@ -55,3 +55,13 @@ Written before any final-test result had been shared in this project.
 - The early-warning part of the paper is the low-DO warning only (DO below 5 mg/L for at least 10 min), with the main rule
   given above: 15-min trend alarm, 60-min horizon.
 - Q1–Q4, the tests, the models and the notebook are unchanged.
+
+## Addendum — 22 December 2026, after the final result was known
+The final test ran once (22 December 2026, 13:52 KST) and is closed. Its answers are in `RESULTS_FINAL_TEST.md` and stay the
+main result. Everything below is exploratory and is labelled so in the paper.
+
+- `AFTER_TEST_CHECK.ipynb`, `LAST_CHECK.ipynb`: explain the errors, no training.
+- `SENSITIVITY_50_EPOCHS.ipynb`: does longer training change the conclusion about the deep models? Up to 50 epochs, stop after
+  10 epochs without a better validation loss. A3 with its three hyperparameter settings, chosen by validation loss only; A0–A2
+  with their selected setting; the chosen A3 once more on training + validation data. All runs are reported.
+- A run that beats persistence there is a hint for a future test on data after 14 December 2026, not a finding.

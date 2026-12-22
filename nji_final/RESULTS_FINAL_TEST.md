@@ -50,6 +50,7 @@ with 0.3–1.0 false alarms per day, and was on less than 1 % of the time. A3 wa
 small in S2, S3 and S4 (2–14 per horizon).
 
 ## Is the result real?
+- Leakage was tested again after the run (`AUDIT_FINAL_TEST.md`): none found.
 - Saved targets equal the raw data in all 16 cells. Training ends before validation, validation before 12 August 2026.
 - All seven trained models lost against persistence compared with the old test, in two independent code paths (deep, classical).
   A single programming error is an unlikely explanation.
