@@ -45,3 +45,13 @@ sonde-horizon results are reported next to it, for all four horizons and all fou
 1. No setting is changed after the results are seen.
 2. Every start is written to `FINAL_TEST_RUN_LOG.txt`. A restart after a crash is allowed and is reported.
 3. All results go into the paper, also when the answer is "not proven" or "worse".
+
+## Change 1 — 22 December 2026
+Written before any final-test result had been shared in this project.
+
+- Alarms for sudden drops (a fall of at least 0.5 mg/L; Stages 7a and 7b and the "decline" rows of Stage 1a-3) are no longer
+  part of the main paper. On the old test they found about 55–64 % of the drops at about 1 false alarm per day, which is too
+  weak for a proposal. The notebook still computes them. They are reported in one sentence or in the supplement.
+- The early-warning part of the paper is the low-DO warning only (DO below 5 mg/L for at least 10 min), with the main rule
+  given above: 15-min trend alarm, 60-min horizon.
+- Q1–Q4, the tests, the models and the notebook are unchanged.
