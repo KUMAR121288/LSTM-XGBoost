@@ -1,5 +1,7 @@
 # v9.1 results: the 95 % band without A3 (old test period)
 
+> **Update, 22 December 2026:** the forecast gain over persistence reported here did not repeat on new data. See `RESULTS_FINAL_TEST.md`.
+
 Source: `PAPER_SUMMARY_v9_1.txt`, section 3g. Same forecast (linear + persistence), same test minutes, same 7-day
 recalibration. Only the width signal differs. Validation chose the band that widens with recent DO movement in all 16 cells.
 

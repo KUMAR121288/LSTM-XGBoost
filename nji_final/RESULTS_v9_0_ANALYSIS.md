@@ -1,5 +1,7 @@
 # v9.0 results: what the reviewer checks showed
 
+> **Update, 22 December 2026:** the forecast gain over persistence reported here did not repeat on new data. See `RESULTS_FINAL_TEST.md`.
+
 Source: `PAPER_SUMMARY_v9_0.txt` from the full-data run. No deep model was re-trained; split, test period and v8.9
 hybrid numbers are unchanged. These results replace two claims in `RESULTS_v8_9_ANALYSIS.md` (sections 1 and 2 below).
 
