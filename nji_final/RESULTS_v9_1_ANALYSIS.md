@@ -16,7 +16,7 @@ recalibration. Only the width signal differs. Validation chose the band that wid
   Holm: 0 of 16 (smallest p = 0.095). Reading: no evidence that A3 is needed for the band; that the simple band is
   better is likely but not confirmed by the stricter test.
 - Linear + persistence against persistence, point forecast: bootstrap 8 / 8 / 0, Diebold–Mariano 0 of 16.
-- Limit: when DO changes fast, the band without A3 covers only 40–75 % of the values (mean 59 % over the 16 cells), and
+- Limit: when DO changes fast, the band without A3 covers only 40–75 % of the values (mean 60 % over the 16 cells), and
   A3's band is not better there. The 95 % holds for all minutes together, not for the fast ones.
 - This is the old, often reviewed test period. The final answer comes from the new data (`FINAL_TEST_PLAN.md`).
 
