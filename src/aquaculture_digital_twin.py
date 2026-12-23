@@ -38,12 +38,31 @@ CORRECTIONS APPLIED IN THIS VERSION
    ACTION_INPUT_MODE; the default "HOLD_CURRENT" uses only information available
    at the forecast origin. "FUTURE_REALIZED" reproduces the old behaviour and
    must be reported only as a labelled oracle upper bound.
+4. Sensor-fault realism. DO_DEFICIT (= DO_SAT - DO) was computed before bad
+   sensor-days were masked, and the fault augmentation / forced-dropout test
+   zeroed only the DO channel, so DO stayed recoverable from DO_DEFICIT. Both
+   channels are now masked together, and DO_DEFICIT is NaN wherever DO is bad.
+5. Fair deep hyperparameter selection. Validation scores used for candidate
+   selection and early stopping included the physics penalty, which biased the
+   physics-weight search toward the smallest weight. Selection now uses the
+   prediction loss only, and every candidate starts from the same random seed.
+6. Matched persistence. Deep-model skill vs persistence is now computed against
+   persistence on exactly the same test rows as the deep model.
+7. Mixed Korean/English column names across raw files are merged into one
+   canonical column instead of leaving half-empty duplicates.
+8. Paths can be set with the DT_BASE_DIR environment variable, and
+   DT_QUICK_CHECK=1 runs a small, fast configuration to check that every stage
+   runs before the full (multi-hour) run. Unused physics-tuning code removed.
 """
+
+import os
 
 
 # ===== EMBEDDED CORRECTED RAW QC V2 =====
 warnings.filterwarnings('ignore')
-WQ_DIR = Path('C:\\Users\\User\\Desktop\\수질에너지\\WQ')
+# Data root. Override with the DT_BASE_DIR environment variable if needed.
+DATA_ROOT = Path(os.environ.get("DT_BASE_DIR", r"C:\Users\User\Desktop\수질에너지"))
+WQ_DIR = DATA_ROOT / "WQ"
 OUT_DIR = WQ_DIR / '_FINAL_QC_V2'
 RESAMPLE_RULE = '1min'
 DO_PHYSICAL_MIN = 0.0
@@ -528,9 +547,9 @@ warnings.filterwarnings("ignore")
 # 1. USER CONFIG — REAL FOLDERS
 # =============================================================================
 
-BASE_DIR = Path(r"C:\Users\User\Desktop\수질에너지")
+BASE_DIR = DATA_ROOT
 
-WQ_DIR = Path(r"C:\Users\User\Desktop\수질에너지\WQ")
+WQ_DIR = BASE_DIR / "WQ"
 PREFERRED_WQ_FILE = (
     WQ_DIR / "_FINAL_QC_V2" / "model_ready_1min_v2.csv"
 )
@@ -538,7 +557,7 @@ PREFERRED_QUALITY_FILE = (
     WQ_DIR / "_FINAL_QC_V2" / "measurement_sensor_day_quality_v2.csv"
 )
 
-LAB_DIR = Path(r"C:\Users\User\Desktop\수질에너지")
+LAB_DIR = BASE_DIR
 
 PHYSICAL_ADJ_FILE = BASE_DIR / "physical_adjacency.csv"
 
@@ -552,7 +571,7 @@ PHYSICAL_ADJ_FILE = BASE_DIR / "physical_adjacency.csv"
 #                       NOT available at forecast time; under feedback control it
 #                       leaks the future DO trajectory. Oracle upper bound only.
 # Run the pipeline once per mode; each mode writes to its own output folder.
-ACTION_INPUT_MODE = "HOLD_CURRENT"
+ACTION_INPUT_MODE = os.environ.get("DT_ACTION_INPUT_MODE", "HOLD_CURRENT")
 _VALID_ACTION_INPUT_MODES = ("HOLD_CURRENT", "NONE", "FUTURE_REALIZED")
 if ACTION_INPUT_MODE not in _VALID_ACTION_INPUT_MODES:
     raise ValueError(f"ACTION_INPUT_MODE must be one of {_VALID_ACTION_INPUT_MODES}")
@@ -650,11 +669,6 @@ DEEP_PHYSICS_WEIGHT_GRID = [0.01, 0.03, 0.05, 0.10]
 FINAL_DEEP_EPOCHS = 20
 FINAL_DEEP_PATIENCE = 4
 
-PHYSICS_WEIGHT_CANDIDATES = [0.01, 0.03, 0.05, 0.10]
-RUN_PHYSICS_WEIGHT_TUNING = True
-PHYSICS_TUNE_EPOCHS = 4
-PHYSICS_TUNE_MAX_TRAIN_WINDOWS = 120_000
-PHYSICS_TUNE_MAX_VAL_WINDOWS = 30_000
 
 WINDOW_STRIDE = 1
 
@@ -710,6 +724,29 @@ BAD_DO_STATUSES = {
 }
 
 SUPPORTED_TABLE_EXT = {".csv", ".xlsx", ".xls", ".xlsm", ".txt", ".parquet"}
+
+# Quick check: DT_QUICK_CHECK=1 shrinks every stage so the whole pipeline can be
+# verified in minutes before the full run. Results from a quick check are NOT
+# research results; they go to a separate folder.
+QUICK_CHECK = os.environ.get("DT_QUICK_CHECK", "0") == "1"
+if QUICK_CHECK:
+    OUTPUT_DIR = OUTPUT_DIR.with_name(OUTPUT_DIR.name + "_QUICK_CHECK")
+    DEEP_HP_CANDIDATES = [dict(c, d_model=16, d_state=4, batch_size=128) for c in DEEP_HP_CANDIDATES[:2]]
+    DEEP_PHYSICS_WEIGHT_GRID = DEEP_PHYSICS_WEIGHT_GRID[:2]
+    DEEP_TUNE_EPOCHS = 1
+    DEEP_TUNE_MAX_TRAIN_WINDOWS = 2_000
+    DEEP_TUNE_MAX_VAL_WINDOWS = 1_000
+    FINAL_DEEP_EPOCHS = 2
+    FINAL_DEEP_PATIENCE = 1
+    QUICK_MAX_DEEP_WINDOWS = 4_000
+    RIDGE_ALPHA_GRID = RIDGE_ALPHA_GRID[:2]
+    XGB_PARAM_GRID = [dict(g, n_estimators=50) for g in XGB_PARAM_GRID[:2]]
+    RF_PHYSICS_PARAM_GRID = [dict(g, n_estimators=30) for g in RF_PHYSICS_PARAM_GRID[:1]]
+    CHEM_RF_PARAM_GRID = [dict(g, n_estimators=50) for g in CHEM_RF_PARAM_GRID[:2]]
+    CHEM_XGB_PARAM_GRID = [dict(g, n_estimators=50) for g in CHEM_XGB_PARAM_GRID[:2]]
+    OPTIMIZATION_DECISION_POINTS = 5
+else:
+    QUICK_MAX_DEEP_WINDOWS = None
 
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 for sub in ["tables", "models", "predictions", "audits", "figures"]:
@@ -982,8 +1019,14 @@ def normalize_final_wq_schema(df: pd.DataFrame) -> pd.DataFrame:
             eng = eng_prefix + role
             kor = kor_prefix + role
 
-            if eng not in out.columns and kor in out.columns:
-                rename_map[kor] = eng
+            if kor in out.columns:
+                if eng in out.columns:
+                    # Some raw files use Korean names, others English: merge.
+                    out[eng] = pd.to_numeric(out[eng], errors="coerce").fillna(
+                        pd.to_numeric(out[kor], errors="coerce"))
+                    out = out.drop(columns=[kor])
+                else:
+                    rename_map[kor] = eng
 
     if "timestamp" not in out.columns:
         for c in ["Timestamp", "TIMESTAMP", "시각", "일시", "시간"]:
@@ -1089,9 +1132,15 @@ def build_do_health_masks(df: pd.DataFrame, quality_path: Optional[Path]):
 
         if q is not None:
             sensor_names = {col, KOREAN_DO_TARGET_ALIASES.get(node, col)}
+            # A day can have one QC row per name (English and Korean). The name
+            # that was absent from that day's file is always "MISSING", so prefer
+            # the row for the name that was actually present.
+            sq = q[q["sensor"].isin(sensor_names)][["date_parsed", "status"]].copy()
+            sq["_missing"] = sq["status"].eq("MISSING")
             sq = (
-                q[q["sensor"].isin(sensor_names)][["date_parsed", "status"]]
+                sq.sort_values(["date_parsed", "_missing"], kind="stable")
                 .drop_duplicates("date_parsed")
+                .drop(columns="_missing")
             )
             status_map = dict(zip(sq["date_parsed"], sq["status"]))
             status = date_key.map(status_map)
@@ -1292,6 +1341,9 @@ def build_arrays(df: pd.DataFrame, do_health: pd.DataFrame):
         do_m = do_health[f"{node}_MASK"].to_numpy(dtype=np.float32)
         m[:, 0] = do_m
         values[do_m == 0, 0] = np.nan
+        # DO_DEFICIT is derived from DO, so it is invalid wherever DO is invalid.
+        values[do_m == 0, 7] = np.nan
+        m[:, 7] = np.isfinite(values[:, 7]).astype(np.float32)
 
         all_node_values.append(values)
         all_node_masks.append(m)
@@ -2234,6 +2286,11 @@ def run_lab_research(lab_sources):
 # 10. MAMBA / GRAPH-MAMBA / PHYSICS-GUIDED DIGITAL TWIN
 # =============================================================================
 
+# Node feature channels that carry the DO measurement: DO (0) and DO_DEFICIT (7).
+# A simulated DO sensor fault must hide both.
+DO_DERIVED_FEATURES = [0, 7]
+
+
 if HAS_TORCH:
 
     class ResearchWindowDataset(Dataset):
@@ -2282,8 +2339,8 @@ if HAS_TORCH:
             if self.training and np.random.rand() < FAULT_MASK_PROB:
                 ni = np.random.randint(0, xn.shape[1])
                 recent = min(FAULT_MASK_RECENT_MIN, xn.shape[0])
-                xn[-recent:, ni, 0] = 0.0
-                mn[-recent:, ni, 0] = 0.0
+                xn[-recent:, ni, DO_DERIVED_FEATURES] = 0.0
+                mn[-recent:, ni, DO_DERIVED_FEATURES] = 0.0
 
             ys = np.stack([self.y_scaled[t+h] for h in HORIZONS], axis=0).astype(np.float32)
             yr = np.stack([np.nan_to_num(self.y_raw[t+h], nan=0.0) for h in HORIZONS], axis=0).astype(np.float32)
@@ -2603,10 +2660,12 @@ def _evaluate_validation_loss(model, loader, device, sp, action_cols, physics_we
             xn, mn, xc, mc, fa, fam, ys, ym = [z.to(device) for z in [xn, mn, xc, mc, fa, fam, ys, ym]]
             cur, curm, sat, satm, flowz = [z.to(device) for z in [cur, curm, sat, satm, flowz]]
             mean, logvar = model(xn, mn, xc, mc, fa, fam)
+            # Selection/early-stopping criterion: prediction loss only. Adding the
+            # physics penalty here would make scores incomparable across physics
+            # weights and bias the search toward the smallest weight.
             loss = _prediction_loss(model, mean, logvar, ys, ym)
             if loss is None:
                 continue
-            loss = loss + _physics_loss(model, mean, ym, cur, curm, sat, satm, flowz, fa, action_cols, sp, physics_weight)
             if torch.isfinite(loss):
                 vals.append(float(loss.cpu()))
     return float(np.mean(vals)) if vals else np.inf
@@ -2650,6 +2709,7 @@ def _predict_loader(
     ypred_chunks = []
     ystd_chunks = []
     origin_chunks = []
+    persist_chunks = []
 
     with torch.no_grad():
         for batch in loader:
@@ -2663,8 +2723,8 @@ def _predict_loader(
             fam = fam.to(device)
 
             if forced_drop_node is not None:
-                xn[:, :, forced_drop_node, 0] = 0.0
-                mn[:, :, forced_drop_node, 0] = 0.0
+                xn[:, :, forced_drop_node, DO_DERIVED_FEATURES] = 0.0
+                mn[:, :, forced_drop_node, DO_DERIVED_FEATURES] = 0.0
 
             mean, logvar = model(xn, mn, xc, mc, fa, fam)
 
@@ -2677,6 +2737,8 @@ def _predict_loader(
             yr_np = yr.numpy().astype(np.float64)
             ym_np = ym.numpy()
             t_np = tidx.numpy().astype(np.int64)
+            # Persistence forecast on the same rows: DO at the origin, if valid.
+            persist_np = np.where(curm.numpy() > 0.5, cur.numpy().astype(np.float64), np.nan)
 
             valid = ym_np > 0.5
             bidx, hidx, nidx = np.where(valid)
@@ -2689,6 +2751,7 @@ def _predict_loader(
             ypred_chunks.append(pred[bidx, hidx, nidx])
             ystd_chunks.append(predstd[bidx, hidx, nidx])
             origin_chunks.append(t_np[bidx])
+            persist_chunks.append(persist_np[bidx, nidx])
 
     if node_chunks:
         preds = pd.DataFrame({
@@ -2698,10 +2761,11 @@ def _predict_loader(
             "y_pred": np.concatenate(ypred_chunks),
             "pred_std": np.concatenate(ystd_chunks),
             "origin_index": np.concatenate(origin_chunks),
+            "y_persistence": np.concatenate(persist_chunks),
         })
     else:
         preds = pd.DataFrame(
-            columns=["node", "horizon_min", "y_true", "y_pred", "pred_std", "origin_index"]
+            columns=["node", "horizon_min", "y_true", "y_pred", "pred_std", "origin_index", "y_persistence"]
         )
 
     if store_rows and len(preds):
@@ -2712,12 +2776,25 @@ def _predict_loader(
     if len(preds):
         for (node, h), g in preds.groupby(["node", "horizon_min"]):
             m = regression_metrics(g["y_true"], g["y_pred"])
-            met_rows.append({"node": node, "horizon_min": int(h), **m})
+            gm = g[np.isfinite(g["y_persistence"].to_numpy(float))]
+            if len(gm):
+                rm = regression_metrics(gm["y_true"], gm["y_pred"])["RMSE"]
+                rp = regression_metrics(gm["y_true"], gm["y_persistence"])["RMSE"]
+            else:
+                rm = rp = np.nan
+            met_rows.append({
+                "node": node, "horizon_min": int(h), **m,
+                "n_matched": len(gm), "RMSE_matched": rm, "persistence_RMSE_matched": rp,
+                "skill_vs_persistence": skill_vs_persistence(rm, rp),
+            })
     else:
         for node in node_names:
             for h in HORIZONS:
                 met_rows.append({"node": node, "horizon_min": int(h),
-                                 "n": 0, "MAE": np.nan, "RMSE": np.nan, "R2": np.nan})
+                                 "n": 0, "MAE": np.nan, "RMSE": np.nan, "R2": np.nan,
+                                 "n_matched": 0, "RMSE_matched": np.nan,
+                                 "persistence_RMSE_matched": np.nan,
+                                 "skill_vs_persistence": np.nan})
 
     met = pd.DataFrame(met_rows)
     return met, preds
@@ -2838,6 +2915,15 @@ def _train_model_variant(
     return model, pd.DataFrame(hist), best_val
 
 
+def _reseed_all(seed):
+    """Give every hyperparameter candidate the same initialization/shuffle stream."""
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
 def _sample_sequence_indices(idx, max_n):
     idx = np.asarray(idx, dtype=np.int64)
     if len(idx) <= max_n:
@@ -2880,6 +2966,7 @@ def tune_deep_variant_hyperparameters(
 
         trial_physics = DEEP_HYPERPARAMETERS["physics_weight"] if use_physics else 0.0
 
+        _reseed_all(SEED)
         model = PGGMambaDT(
             **base_args, init_adj=init_adj, hp=hp,
             use_graph=use_graph, use_physics=use_physics, use_uncertainty=use_uncertainty,
@@ -2918,6 +3005,7 @@ def tune_deep_variant_hyperparameters(
             ltr = _make_loader(ds_tr, shuffle=True, batch_size=int(best_hp["batch_size"]))
             lva = _make_loader(ds_va, shuffle=False, batch_size=int(best_hp["batch_size"]))
 
+            _reseed_all(SEED)
             model = PGGMambaDT(
                 **base_args, init_adj=init_adj, hp=best_hp,
                 use_graph=use_graph, use_physics=True, use_uncertainty=use_uncertainty,
@@ -2944,44 +3032,24 @@ def tune_deep_variant_hyperparameters(
 
         best_physics = best_w[1]
 
+    # If the selected physics weight is the smallest or largest value tried, the
+    # optimum may lie outside the grid: extend DEEP_PHYSICS_WEIGHT_GRID in that
+    # direction and re-run (still validation-only; never look at test results).
+    at_edge = bool(use_physics and len(DEEP_PHYSICS_WEIGHT_GRID) > 1 and best_physics in
+                   (min(DEEP_PHYSICS_WEIGHT_GRID), max(DEEP_PHYSICS_WEIGHT_GRID)))
+    if at_edge:
+        log(f"    NOTE: {variant_name} physics weight {best_physics} is at the edge of the grid "
+            f"{DEEP_PHYSICS_WEIGHT_GRID}; consider extending the grid.")
+
     best_row = {
         "variant": variant_name,
         "candidate_id": best_hp["candidate_id"],
         "physics_weight": best_physics,
+        "physics_weight_at_grid_edge": at_edge,
         **best_hp,
     }
 
     return best_hp, best_physics, pd.DataFrame(trials), best_row
-
-
-def tune_physics_weight(base_args, train_idx, val_idx, arrays, sp, action_cols, init_adj, device):
-    if not RUN_PHYSICS_WEIGHT_TUNING:
-        return DEEP_HYPERPARAMETERS["physics_weight"], pd.DataFrame()
-
-    def sample_idx(x, n):
-        if len(x) <= n:
-            return x
-        return x[np.linspace(0, len(x) - 1, n, dtype=int)]
-    tr = sample_idx(train_idx, PHYSICS_TUNE_MAX_TRAIN_WINDOWS)
-    va = sample_idx(val_idx, PHYSICS_TUNE_MAX_VAL_WINDOWS)
-    ds_tr = ResearchWindowDataset(tr, *arrays, training=True)
-    ds_va = ResearchWindowDataset(va, *arrays, training=False)
-    ltr = _make_loader(ds_tr, shuffle=True); lva = _make_loader(ds_va, shuffle=False)
-    rows = []; best = None
-    for w in PHYSICS_WEIGHT_CANDIDATES:
-        model = PGGMambaDT(**base_args, init_adj=init_adj, hp=DEEP_HYPERPARAMETERS,
-                           use_graph=True, use_physics=True, use_uncertainty=False).to(device)
-        _, _, score = _train_model_variant(f"PhysicsTune_{w}", model, ltr, lva, device, sp, action_cols, w,
-                                           epochs=PHYSICS_TUNE_EPOCHS, save_model=False)
-        rows.append({"physics_weight": w, "validation_loss": score})
-        if best is None or score < best[0]:
-            best = (score, w)
-        del model
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-    out = pd.DataFrame(rows)
-    out.to_csv(OUTPUT_DIR / "tables" / "08_physics_weight_tuning.csv", index=False, encoding="utf-8-sig")
-    return best[1], out
 
 
 def train_deep_research_models(
@@ -3043,9 +3111,12 @@ def train_deep_research_models(
     selected_full_hp = None
     selected_full_physics = 0.0
 
-    persistence_map = {}
-    for _, r in classical_results[classical_results["model"] == "Persistence"].iterrows():
-        persistence_map[(r["node"], int(r["horizon_min"]))] = r["RMSE"]
+    # Skill vs persistence is computed inside _predict_loader on the deep model's
+    # own test rows (matched persistence), not taken from the classical table.
+    if QUICK_MAX_DEEP_WINDOWS:
+        train_idx = _sample_sequence_indices(train_idx, QUICK_MAX_DEEP_WINDOWS)
+        val_idx = _sample_sequence_indices(val_idx, QUICK_MAX_DEEP_WINDOWS // 2)
+        test_idx = _sample_sequence_indices(test_idx, QUICK_MAX_DEEP_WINDOWS // 2)
 
     for (name, use_graph, use_physics, use_unc) in specs:
         log(f"\n  Hyperparameter tuning: {name}")
@@ -3083,6 +3154,7 @@ def train_deep_research_models(
         val_loader = _make_loader(vads, shuffle=False, batch_size=best_hp["batch_size"])
         test_loader = _make_loader(teds, shuffle=False, batch_size=best_hp["batch_size"])
 
+        _reseed_all(SEED)
         model = PGGMambaDT(
             **base_args, init_adj=init_adj, hp=best_hp,
             use_graph=use_graph, use_physics=use_physics, use_uncertainty=use_unc,
@@ -3100,14 +3172,6 @@ def train_deep_research_models(
         )
 
         met.insert(0, "model", name)
-
-        met["skill_vs_persistence"] = [
-            skill_vs_persistence(
-                r.RMSE,
-                persistence_map.get((r.node, int(r.horizon_min)), np.nan),
-            )
-            for r in met.itertuples()
-        ]
 
         metric_frames.append(met)
 
